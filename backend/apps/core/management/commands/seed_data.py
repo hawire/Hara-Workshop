@@ -1,8 +1,9 @@
 from django.core.management.base import BaseCommand
+from django.db.models import Q
 from django.utils.text import slugify
 from decimal import Decimal
 from datetime import date, timedelta
-from apps.accounts.models import User, UserRole, CustomerProfile, EmployeeProfile
+from apps.accounts.models import User, UserRole, CustomerProfile, EmployeeProfile, ManagerInitializationState
 from apps.core.models import WorkshopSettings, AuditLog
 from apps.products.models import Category, Product, ProductImage
 from apps.services.models import ServiceCategory, Service
@@ -48,11 +49,21 @@ class Command(BaseCommand):
             'accountant@haraworkshop.com'
         ]).delete()
 
+        is_manager_initialized = ManagerInitializationState.objects.filter(pk=1, is_initialized=True).exists()
+        has_real_manager = User.objects.filter(
+            Q(role=UserRole.ADMIN) | Q(is_superuser=True) | Q(is_staff=True),
+            is_active=True,
+        ).exclude(email__iexact='admin@haraworkshop.com').exists()
+
         users_data = [
-            ('admin@haraworkshop.com', 'Admin123!', 'Dawit', 'Haile', '+251911000001', UserRole.ADMIN, True, True),
             ('customer@haraworkshop.com', 'Customer123!', 'Abebe', 'Kebede', '+251922334455', UserRole.CUSTOMER, False, False),
             ('sara@gmail.com', 'Customer123!', 'Sara', 'Hailu', '+251933445566', UserRole.CUSTOMER, False, False),
         ]
+        if not is_manager_initialized and not has_real_manager:
+            users_data.insert(
+                0,
+                ('admin@haraworkshop.com', 'Admin123!', 'Dawit', 'Haile', '+251911000001', UserRole.ADMIN, True, True),
+            )
 
         created_users = {}
         for email, pwd, first, last, phone, role, is_staff, is_super in users_data:
@@ -470,7 +481,10 @@ class Command(BaseCommand):
             }
         )
 
-        admin_user = created_users['admin@haraworkshop.com']
+        admin_user = (
+            created_users.get('admin@haraworkshop.com')
+            or User.objects.filter(role=UserRole.ADMIN, is_active=True).first()
+        )
 
         # Production Job
         prod_job, _ = ProductionJob.objects.get_or_create(
@@ -516,19 +530,23 @@ class Command(BaseCommand):
             content='Good afternoon Hara Workshop team, could we please confirm the RAL color code for the matte black powder coating on our sliding gate?',
             defaults={'is_read': True}
         )
-        Message.objects.get_or_create(
-            conversation=conv,
-            sender=admin_user,
-            content='Dear Ato Abebe, we are using RAL 9005 Jet Black with a fine-texture matte finish. We have set aside a metal test swatch for you to inspect anytime!',
-            defaults={'is_read': False}
-        )
+        if admin_user:
+            Message.objects.get_or_create(
+                conversation=conv,
+                sender=admin_user,
+                content='Dear Ato Abebe, we are using RAL 9005 Jet Black with a fine-texture matte finish. We have set aside a metal test swatch for you to inspect anytime!',
+                defaults={'is_read': False}
+            )
 
         # 14. Notifications
         notifications_list = [
             (cust_user, 'Quotation Price Proposed', 'Your quote QT-2026-0002 for the Executive Conference Table has been priced.', NotificationType.QUOTE, '/quotes/QT-2026-0002'),
             (cust_user, 'Production Stage Advanced', 'Order HW-2026-0001 has entered the Fabrication stage.', NotificationType.PRODUCTION, '/orders/HW-2026-0001'),
-            (admin_user, 'Low Stock Alert', 'E6013 Mild Steel Welding Electrodes is below minimum stock threshold (4 boxes remaining).', NotificationType.STOCK, '/admin/inventory'),
         ]
+        if admin_user:
+            notifications_list.append(
+                (admin_user, 'Low Stock Alert', 'E6013 Mild Steel Welding Electrodes is below minimum stock threshold (4 boxes remaining).', NotificationType.STOCK, '/admin/inventory')
+            )
 
         for u, title, msg, ntype, link in notifications_list:
             Notification.objects.get_or_create(

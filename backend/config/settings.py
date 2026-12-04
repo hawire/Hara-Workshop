@@ -140,6 +140,10 @@ else:
 
 AUTH_USER_MODEL = 'accounts.User'
 
+AUTHENTICATION_BACKENDS = [
+    'apps.accounts.backends.SecureModelBackend',
+]
+
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator', 'OPTIONS': {'min_length': 8}},
@@ -190,6 +194,9 @@ REST_FRAMEWORK = {
         'rest_framework.filters.SearchFilter',
         'rest_framework.filters.OrderingFilter',
     ),
+    'DEFAULT_THROTTLE_RATES': {
+        'manager_initialize': os.environ.get('MANAGER_INIT_THROTTLE_RATE', '5/minute'),
+    },
 }
 
 SIMPLE_JWT = {
@@ -297,3 +304,9 @@ WORKSHOP_PHONE = os.environ.get('WORKSHOP_PHONE', '+251926629999')
 WORKSHOP_EMAIL = os.environ.get('WORKSHOP_EMAIL', 'info@haraworkshop.com')
 WORKSHOP_LOCATION = os.environ.get('WORKSHOP_LOCATION', 'Addis Ababa, Bole Arabsa, Water Tanker')
 DEFAULT_CURRENCY = 'ETB'
+
+# Optional single authorized manager email restriction
+ADMIN_MANAGER_EMAIL = os.environ.get('ADMIN_MANAGER_EMAIL', '').strip().lower()
+
+# Temporary one-time token for initial manager setup on hosts without shell access (remove after initialization)
+MANAGER_SETUP_TOKEN = os.environ.get('MANAGER_SETUP_TOKEN', '').strip()

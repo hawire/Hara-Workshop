@@ -128,3 +128,34 @@ class EmployeeProfile(TimeStampedModel):
 
     def __str__(self):
         return f'Employee: {self.user.get_full_name()} ({self.job_title})'
+
+
+class ManagerInitializationState(models.Model):
+    """
+    Persistent singleton lock ensuring initial manager account setup can only ever
+    succeed once in the database, independent of temporary environment variables.
+    """
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    is_initialized = models.BooleanField(default=False, db_index=True)
+    initialized_at = models.DateTimeField(null=True, blank=True)
+    initialized_by_email = models.EmailField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Manager Initialization State'
+        verbose_name_plural = 'Manager Initialization State'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(id=1),
+                name='accounts_managerinit_singleton_id_1',
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.id = 1
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        status_str = 'Initialized' if self.is_initialized else 'Pending'
+        return f'Manager Setup ({status_str})'
