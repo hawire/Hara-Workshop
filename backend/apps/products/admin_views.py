@@ -19,7 +19,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.accounts.models import User, UserRole
 from apps.accounts.serializers import UserSerializer
-from apps.accounts.utils import normalize_email_address
+from apps.accounts.utils import is_demo_admin_blocked, normalize_email_address
 from apps.core.models import AuditLog
 
 from .cloudinary_service import (
@@ -50,6 +50,8 @@ class IsManagerAdmin(permissions.BasePermission):
     def has_permission(self, request, view):
         user = getattr(request, 'user', None)
         if not user or not user.is_authenticated or not user.is_active:
+            return False
+        if is_demo_admin_blocked(user):
             return False
         is_admin_user = bool(user.role == UserRole.ADMIN or user.is_superuser or user.is_staff)
         if not is_admin_user:
@@ -87,8 +89,15 @@ class AdminLoginView(views.APIView):
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        raw_email = (request.data.get('email') or request.data.get('username') or '').strip()
-        password = request.data.get('password') or ''
+        if not isinstance(request.data, dict):
+            return Response(
+                {'detail': 'Request body must be a JSON object.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        raw_email_val = request.data.get('email') if 'email' in request.data else request.data.get('username')
+        raw_password_val = request.data.get('password')
+        raw_email = raw_email_val.strip() if isinstance(raw_email_val, str) else ''
+        password = raw_password_val if isinstance(raw_password_val, str) else ''
 
         if not raw_email or not password:
             return Response(
@@ -97,6 +106,12 @@ class AdminLoginView(views.APIView):
             )
 
         email = normalize_email_address(raw_email)
+        if is_demo_admin_blocked(email):
+            return Response(
+                {'detail': 'Demo administrator login is disabled. Complete manager initialization with a dedicated manager account.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         user = authenticate(request=request, username=email, password=password)
 
         if user is None:
@@ -108,6 +123,12 @@ class AdminLoginView(views.APIView):
         if not user.is_active:
             return Response(
                 {'detail': 'This manager account is inactive.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if is_demo_admin_blocked(user):
+            return Response(
+                {'detail': 'Demo administrator login is disabled.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -153,27 +174,31 @@ class AdminTokenRefreshView(views.APIView):
         return 'Bearer realm="api"'
 
     def post(self, request):
+        refresh_str = request.data.get('refresh', '') if isinstance(request.data, dict) else ''
+        if isinstance(refresh_str, str) and refresh_str.strip():
+            try:
+                token_obj = RefreshToken(refresh_str.strip())
+                user_id = token_obj.get('user_id')
+                user = User.objects.filter(id=user_id, is_active=True).first()
+                is_admin_user = bool(
+                    user and
+                    not is_demo_admin_blocked(user) and
+                    (user.role == UserRole.ADMIN or user.is_superuser or user.is_staff)
+                )
+                restricted_email = (getattr(settings, 'ADMIN_MANAGER_EMAIL', '') or '').strip().lower()
+                if not is_admin_user or (restricted_email and (user.email or '').strip().lower() != restricted_email):
+                    return Response(
+                        {'detail': 'Unauthorized: Manager privileges required.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            except TokenError:
+                pass
+
         serializer = TokenRefreshSerializer(data=request.data)
         try:
             serializer.is_valid(raise_exception=True)
         except TokenError as exc:
             raise InvalidToken(exc.args[0])
-
-        # Verify that the refresh token belongs to an active admin user
-        refresh_str = request.data.get('refresh', '')
-        try:
-            token_obj = RefreshToken(refresh_str)
-            user_id = token_obj.get('user_id')
-            user = User.objects.filter(id=user_id, is_active=True).first()
-            is_admin_user = bool(user and (user.role == UserRole.ADMIN or user.is_superuser or user.is_staff))
-            restricted_email = (getattr(settings, 'ADMIN_MANAGER_EMAIL', '') or '').strip().lower()
-            if not is_admin_user or (restricted_email and (user.email or '').strip().lower() != restricted_email):
-                return Response(
-                    {'detail': 'Unauthorized: Manager privileges required.'},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-        except Exception:
-            return Response({'detail': 'Invalid refresh token.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
 

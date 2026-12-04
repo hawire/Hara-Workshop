@@ -140,6 +140,10 @@ else:
 
 AUTH_USER_MODEL = 'accounts.User'
 
+AUTHENTICATION_BACKENDS = [
+    'apps.accounts.backends.SecureModelBackend',
+]
+
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator', 'OPTIONS': {'min_length': 8}},
@@ -190,6 +194,9 @@ REST_FRAMEWORK = {
         'rest_framework.filters.SearchFilter',
         'rest_framework.filters.OrderingFilter',
     ),
+    'DEFAULT_THROTTLE_RATES': {
+        'manager_initialize': os.environ.get('MANAGER_INIT_THROTTLE_RATE', '5/minute'),
+    },
 }
 
 SIMPLE_JWT = {
@@ -308,3 +315,6 @@ MAX_PRODUCT_IMAGE_SIZE_MB = int(os.environ.get('MAX_PRODUCT_IMAGE_SIZE_MB', 10))
 
 # Optional single authorized manager email restriction (if set, only this admin email can log into /api/admin/login/)
 ADMIN_MANAGER_EMAIL = os.environ.get('ADMIN_MANAGER_EMAIL', '').strip().lower()
+
+# Temporary one-time token for initial manager setup on hosts without shell access (remove after initialization)
+MANAGER_SETUP_TOKEN = os.environ.get('MANAGER_SETUP_TOKEN', '').strip()

@@ -4,6 +4,7 @@ from rest_framework import viewsets, permissions, views, status
 from rest_framework.response import Response
 from django.conf import settings
 from django.utils import timezone
+from apps.accounts.permissions import IsAdmin
 from .models import WorkshopSettings, AuditLog
 from .serializers import WorkshopSettingsSerializer, AuditLogSerializer
 from apps.quotations.tasks import _send_telegram_http, _sanitize_for_logging
@@ -23,12 +24,12 @@ class PublicSettingsView(views.APIView):
 class AdminSettingsViewSet(viewsets.ModelViewSet):
     queryset = WorkshopSettings.objects.all()
     serializer_class = WorkshopSettingsSerializer
-    permission_classes = [permissions.IsAdminUser]
+    permission_classes = [IsAdmin]
 
 class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = AuditLog.objects.all()
     serializer_class = AuditLogSerializer
-    permission_classes = [permissions.IsAdminUser]
+    permission_classes = [IsAdmin]
     filterset_fields = ['action', 'resource', 'user']
     search_fields = ['resource', 'resource_id', 'metadata']
 

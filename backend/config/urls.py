@@ -5,6 +5,7 @@ from django.conf.urls.static import static
 from django.http import JsonResponse
 
 from apps.accounts.urls import customer_router
+from apps.accounts.views import AdminInitializeManagerView
 from apps.core.views import ContactInquiryView
 from apps.quotations.views import TelegramWebhookView
 
@@ -22,6 +23,7 @@ urlpatterns = [
 
     path('admin/', admin.site.urls),
 
+    path('api/admin/initialize/', AdminInitializeManagerView.as_view(), name='admin-initialize'),
     path('api/admin/', include('apps.products.admin_urls')),
     path('api/auth/', include('apps.accounts.urls')),
     path('api/core/', include('apps.core.urls')),
