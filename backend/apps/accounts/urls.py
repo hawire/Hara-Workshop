@@ -1,10 +1,9 @@
 from django.urls import path, include
 from rest_framework import permissions
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenRefreshView
 from .permissions import IsAdmin
 from .views import (
-    RegisterView, CustomTokenObtainPairView, MeView, ChangePasswordView,
+    RegisterView, CustomTokenObtainPairView, CustomTokenRefreshView, MeView, ChangePasswordView,
     LogoutView, UserAdminViewSet, CustomersViewSet
 )
 
@@ -27,7 +26,7 @@ customer_router.register(r'', CustomersViewSet, basename='customers-direct')
 urlpatterns = [
     path('register/', RegisterView.as_view(), name='auth-register'),
     path('login/', CustomTokenObtainPairView.as_view(), name='auth-login'),
-    path('refresh/', TokenRefreshView.as_view(), name='auth-refresh'),
+    path('refresh/', CustomTokenRefreshView.as_view(), name='auth-refresh'),
     path('logout/', LogoutView.as_view(), name='auth-logout'),
     path('me/', MeView.as_view(), name='auth-me'),
     path('profile/', MeView.as_view(), name='auth-profile'),

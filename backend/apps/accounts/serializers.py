@@ -1,7 +1,8 @@
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from .models import User, CustomerProfile, EmployeeProfile, UserRole
-from .utils import normalize_phone_number, normalize_email_address
+from .utils import is_demo_admin_blocked, normalize_phone_number, normalize_email_address
 
 class CustomerProfileSerializer(serializers.ModelSerializer):
     class Meta:
@@ -92,7 +93,17 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         elif self.username_field in attrs and attrs[self.username_field]:
             attrs[self.username_field] = str(attrs[self.username_field]).strip().lower()
 
+        submitted_email = attrs.get(self.username_field) or attrs.get('email')
+        if is_demo_admin_blocked(submitted_email):
+            raise PermissionDenied(
+                'Demo administrator login is disabled. Complete manager initialization with a dedicated manager account.'
+            )
+
         data = super().validate(attrs)
+        if is_demo_admin_blocked(self.user):
+            raise PermissionDenied(
+                'Demo administrator login is disabled. Complete manager initialization with a dedicated manager account.'
+            )
         data['user'] = UserSerializer(self.user).data
         return data
 
