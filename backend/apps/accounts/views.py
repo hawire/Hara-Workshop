@@ -1,20 +1,300 @@
+import logging
+import secrets
+from django.conf import settings
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email, validate_ipv46_address
+from django.db import IntegrityError, OperationalError, transaction
+from django.db.models import Q
 from rest_framework import generics, status, views, permissions, viewsets
 from rest_framework.response import Response
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
-from .models import User, CustomerProfile, EmployeeProfile, UserRole
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from apps.core.models import AuditLog
+from .models import CustomerProfile, EmployeeProfile, ManagerInitializationState, User, UserRole
 from .serializers import (
     UserSerializer, RegisterSerializer, CustomTokenObtainPairSerializer,
     ChangePasswordSerializer, UserAdminCreateUpdateSerializer,
     CustomerProfileSerializer, EmployeeProfileSerializer
 )
 from .permissions import IsSuperAdmin, IsManagerOrAdmin, IsStaffUser
+from .utils import (
+    deactivate_demo_admin_and_revoke_tokens,
+    is_demo_admin_blocked,
+    lock_manager_initialization_state,
+    normalize_email_address,
+    normalize_phone_number,
+)
 
-from django.db import IntegrityError
-from .utils import normalize_phone_number, normalize_email_address
+logger = logging.getLogger(__name__)
+
+MIN_MANAGER_SETUP_TOKEN_LENGTH = 32
+MAX_PASSWORD_LENGTH = 128
+
+
+def _get_client_ip(request) -> str | None:
+    xff = request.META.get('HTTP_X_FORWARDED_FOR')
+    candidates = []
+    if xff and isinstance(xff, str):
+        candidates.append(xff.split(',')[0].strip())
+    remote = request.META.get('REMOTE_ADDR')
+    if remote and isinstance(remote, str):
+        candidates.append(remote.strip())
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            validate_ipv46_address(candidate)
+            return candidate
+        except DjangoValidationError:
+            continue
+    return None
+
+
+class AdminInitializeManagerView(views.APIView):
+    """
+    POST /api/admin/initialize/
+    Temporary, single-use endpoint to initialize the production Workshop Manager account
+    on hosts without interactive shell access (e.g. Render free tier).
+
+    Security guarantees:
+    - POST-only; rejects all URL query parameters so credentials/tokens never hit URL logs.
+    - Scoped rate limiting (manager_initialize) to resist brute-force attempts.
+    - Protected by constant-time comparison against a strong (>= 32 char) MANAGER_SETUP_TOKEN.
+    - Permanently locked in PostgreSQL (ManagerInitializationState.is_initialized) after setup.
+    - Rejects creation if any non-demo manager/admin account already exists.
+    - Cannot create additional managers or reset existing user passwords.
+    - Deactivates the seeded demo admin@haraworkshop.com account, strips its admin role,
+      and blacklists any outstanding JWT refresh tokens upon initialization.
+    """
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'manager_initialize'
+
+    def post(self, request):
+        if request.query_params:
+            return Response(
+                {'detail': 'Query parameters are not permitted on this endpoint. Send required fields in the POST JSON body.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not isinstance(request.data, dict):
+            return Response(
+                {'detail': 'Request body must be a JSON object.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        raw_token = request.data.get('setup_token')
+        raw_email = request.data.get('email')
+        raw_password = request.data.get('password')
+        raw_first_name = request.data.get('first_name')
+        raw_last_name = request.data.get('last_name')
+
+        if raw_token is not None and not isinstance(raw_token, str):
+            return Response(
+                {'detail': 'Field setup_token must be a string.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not isinstance(raw_email, str) or not isinstance(raw_password, str):
+            return Response(
+                {'detail': 'Manager email and password are required and must be strings.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if raw_first_name is not None and not isinstance(raw_first_name, str):
+            return Response(
+                {'detail': 'Field first_name must be a string.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if raw_last_name is not None and not isinstance(raw_last_name, str):
+            return Response(
+                {'detail': 'Field last_name must be a string.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        provided_token = (raw_token or '').strip()
+        email_input = raw_email.strip()
+        password = raw_password
+        first_name = (raw_first_name or '').strip() or 'Workshop'
+        last_name = (raw_last_name or '').strip() or 'Manager'
+
+        if not email_input or not password:
+            return Response(
+                {'detail': 'Manager email and password are required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(email_input) > 254:
+            return Response(
+                {'detail': 'Email address must not exceed 254 characters.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(password) > MAX_PASSWORD_LENGTH:
+            return Response(
+                {'detail': f'Password must not exceed {MAX_PASSWORD_LENGTH} characters.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(first_name) > 150 or len(last_name) > 150:
+            return Response(
+                {'detail': 'First name and last name must not exceed 150 characters.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            with transaction.atomic():
+                state, _ = ManagerInitializationState.objects.select_for_update().get_or_create(pk=1)
+                if state.is_initialized:
+                    return Response(
+                        {'detail': 'Manager initialization has already been completed and is permanently disabled.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
+                expected_token = (getattr(settings, 'MANAGER_SETUP_TOKEN', '') or '').strip()
+                if not expected_token or len(expected_token) < MIN_MANAGER_SETUP_TOKEN_LENGTH:
+                    return Response(
+                        {
+                            'detail': (
+                                'Manager initialization is disabled: MANAGER_SETUP_TOKEN must be '
+                                f'configured with at least {MIN_MANAGER_SETUP_TOKEN_LENGTH} characters.'
+                            )
+                        },
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
+
+                if not provided_token or not secrets.compare_digest(provided_token, expected_token):
+                    return Response(
+                        {'detail': 'Invalid setup token.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+
+                existing_real_managers = User.objects.filter(
+                    Q(role=UserRole.ADMIN) | Q(is_superuser=True) | Q(is_staff=True)
+                ).exclude(email__iexact='admin@haraworkshop.com')
+                if existing_real_managers.exists():
+                    return Response(
+                        {'detail': 'A manager account already exists. Initialization cannot create additional managers or reset existing passwords.'},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                try:
+                    validate_email(email_input)
+                except DjangoValidationError:
+                    return Response(
+                        {'detail': 'Please provide a valid email address.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                email = normalize_email_address(email_input)
+
+                if email == 'admin@haraworkshop.com' or User.objects.filter(email__iexact=email).exists():
+                    return Response(
+                        {'detail': 'An account with this email already exists. Use a unique manager email; existing passwords cannot be reset here.'},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                restricted_email = (getattr(settings, 'ADMIN_MANAGER_EMAIL', '') or '').strip().lower()
+                if restricted_email and email != restricted_email:
+                    return Response(
+                        {'detail': 'Email does not match the configured ADMIN_MANAGER_EMAIL restriction.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                candidate_user = User(email=email, first_name=first_name, last_name=last_name)
+                try:
+                    validate_password(password, user=candidate_user)
+                except DjangoValidationError as exc:
+                    return Response(
+                        {'detail': ' '.join(exc.messages), 'errors': list(exc.messages)},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                manager = User.objects.create_superuser(
+                    email=email,
+                    password=password,
+                    first_name=first_name,
+                    last_name=last_name,
+                )
+
+                demo_deactivated, revoked_demo_tokens = deactivate_demo_admin_and_revoke_tokens()
+                lock_manager_initialization_state(manager.email, state=state)
+
+                try:
+                    with transaction.atomic():
+                        AuditLog.objects.create(
+                            user=manager,
+                            action='CREATE',
+                            resource='ManagerInitialization',
+                            resource_id=str(manager.id),
+                            ip_address=_get_client_ip(request),
+                            metadata={
+                                'email': manager.email,
+                                'demo_admin_deactivated': demo_deactivated,
+                                'revoked_demo_tokens': revoked_demo_tokens,
+                            },
+                        )
+                except Exception as exc:
+                    logger.warning('[MANAGER INIT] Failed to write AuditLog (non-fatal): %s', exc.__class__.__name__)
+
+                logger.info('[MANAGER INIT] Initial workshop manager account initialized: %s', manager.email)
+        except (IntegrityError, OperationalError) as exc:
+            logger.warning('[MANAGER INIT] Concurrent initialization contention (%s)', exc.__class__.__name__)
+            try:
+                if ManagerInitializationState.objects.filter(pk=1, is_initialized=True).exists():
+                    return Response(
+                        {'detail': 'Manager initialization has already been completed and is permanently disabled.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                if User.objects.filter(
+                    Q(role=UserRole.ADMIN) | Q(is_superuser=True) | Q(is_staff=True)
+                ).exclude(email__iexact='admin@haraworkshop.com').exists():
+                    return Response(
+                        {'detail': 'A manager account already exists. Initialization cannot create additional managers or reset existing passwords.'},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+            except OperationalError:
+                pass
+            return Response(
+                {'detail': 'Manager initialization is already in progress. Please verify setup status rather than repeating initialization.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except Exception as exc:
+            logger.error('[MANAGER INIT] Unexpected initialization error: %s', exc.__class__.__name__)
+            return Response(
+                {'detail': 'Manager initialization failed due to an unexpected error.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        return Response(
+            {
+                'message': 'Initial manager account created and setup permanently locked.',
+                'demo_admin_deactivated': demo_deactivated,
+                'user': UserSerializer(manager).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
 
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
+
+
+class CustomTokenRefreshView(TokenRefreshView):
+    def post(self, request, *args, **kwargs):
+        refresh_str = request.data.get('refresh') if isinstance(request.data, dict) else None
+        if isinstance(refresh_str, str) and refresh_str.strip():
+            try:
+                token_obj = RefreshToken(refresh_str.strip())
+                user_id = token_obj.get('user_id')
+                user = User.objects.filter(id=user_id).first()
+                if user and (not user.is_active or is_demo_admin_blocked(user)):
+                    return Response(
+                        {'detail': 'This account is inactive or disabled from refreshing tokens.'},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            except TokenError:
+                pass
+        return super().post(request, *args, **kwargs)
 
 class RegisterView(generics.CreateAPIView):
     permission_classes = [permissions.AllowAny]

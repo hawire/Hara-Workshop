@@ -412,8 +412,8 @@ class QuoteViewSet(viewsets.ModelViewSet):
         # 8. Lifecycle Notifications (HW-QA-006)
         try:
             if not is_admin:
-                # Customer accepted proposal -> Notify workshop admins
-                admin_users = User.objects.filter(role=UserRole.ADMIN)
+                # Customer accepted proposal -> Notify active workshop admins only
+                admin_users = User.objects.filter(role=UserRole.ADMIN, is_active=True)
                 for admin in admin_users:
                     Notification.objects.create(
                         user=admin,
