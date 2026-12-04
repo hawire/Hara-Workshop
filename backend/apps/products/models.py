@@ -102,29 +102,41 @@ class Product(TimeStampedModel):
     def primary_image_url(self):
         try:
             primary = self.images.filter(is_primary=True).first()
-            if primary and primary.image:
-                try:
-                    return primary.image.url
-                except Exception:
-                    pass
+            if primary:
+                url = primary.resolved_url
+                if url:
+                    return url
             first = self.images.first()
-            if first and first.image:
-                try:
-                    return first.image.url
-                except Exception:
-                    pass
+            if first:
+                url = first.resolved_url
+                if url:
+                    return url
         except Exception:
             pass
         return None
 
 class ProductImage(TimeStampedModel):
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='images')
-    image = models.ImageField(upload_to='products/')
+    image = models.ImageField(upload_to='products/', blank=True, null=True)
+    image_url = models.URLField(max_length=500, blank=True, default='')
+    cloudinary_public_id = models.CharField(max_length=255, blank=True, default='', db_index=True)
+    order = models.PositiveIntegerField(default=0, db_index=True)
     is_primary = models.BooleanField(default=False)
     caption = models.CharField(max_length=150, blank=True, null=True)
 
     class Meta:
-        ordering = ['-is_primary', '-created_at']
+        ordering = ['order', 'created_at']
 
     def __str__(self):
         return f'Image for {self.product.name}'
+
+    @property
+    def resolved_url(self):
+        if self.image_url:
+            return self.image_url
+        try:
+            if self.image:
+                return self.image.url
+        except Exception:
+            pass
+        return None

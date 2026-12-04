@@ -1,15 +1,29 @@
-from django.test import TestCase
+import secrets
+import unittest
+from django.db import connection
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 from rest_framework import status
 from .models import User, UserRole
 
+
+def _make_test_password(prefix="Pw"):
+    return f"{prefix}!{secrets.token_urlsafe(12)}9aA"
+
+
+def _make_test_setup_token():
+    return secrets.token_urlsafe(32)
+
+
 class AccountsAuthTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.customer_password = _make_test_password("Cust")
+        self.registration_password = _make_test_password("Reg")
         self.user = User.objects.create_user(
             email='testcustomer@example.com',
-            password='TestPassword123!',
+            password=self.customer_password,
             first_name='Dawit',
             last_name='Tadesse',
             role=UserRole.CUSTOMER
@@ -19,7 +33,7 @@ class AccountsAuthTests(TestCase):
         url = reverse('auth-register')
         data = {
             'email': 'newcustomer@example.com',
-            'password': 'StrongPassword123!',
+            'password': self.registration_password,
             'first_name': 'Solomon',
             'last_name': 'Girma',
             'phone_number': '+251911998877',
@@ -36,7 +50,7 @@ class AccountsAuthTests(TestCase):
         url = reverse('auth-login')
         data = {
             'email': 'testcustomer@example.com',
-            'password': 'TestPassword123!'
+            'password': self.customer_password
         }
         res = self.client.post(url, data, format='json')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
@@ -47,7 +61,7 @@ class AccountsAuthTests(TestCase):
     def test_token_refresh(self):
         login_res = self.client.post(reverse('auth-login'), {
             'email': 'testcustomer@example.com',
-            'password': 'TestPassword123!'
+            'password': self.customer_password
         }, format='json')
         refresh_token = login_res.data['refresh']
 
@@ -63,11 +77,20 @@ class ManagerInitializationTests(TestCase):
         cache.clear()
         self.client = APIClient()
         self.url = "/api/admin/initialize/"
+        self.admin_login_url = "/api/admin/login/"
+        self.admin_refresh_url = "/api/admin/refresh/"
+        self.admin_me_url = "/api/admin/me/"
+        self.admin_overview_url = "/api/admin/overview/"
         self.auth_login_url = "/api/auth/login/"
         self.auth_refresh_url = "/api/auth/refresh/"
-        self.setup_token = "strong-test-setup-token-64chars-0123456789abcdef0123456789"
+        self.setup_token = _make_test_setup_token()
+        self.rotated_setup_token = _make_test_setup_token()
+        self.short_setup_token = secrets.token_urlsafe(12)
         self.manager_email = "samuel.manager@haraworkshop.com"
-        self.manager_password = "Str0ng!Workshop#Pass2026"
+        self.manager_password = _make_test_password("Mgr")
+        self.demo_password = _make_test_password("Demo")
+        self.customer_password = _make_test_password("Cust")
+        self.existing_manager_password = _make_test_password("Exist")
 
     def tearDown(self):
         from django.core.cache import cache
@@ -93,7 +116,7 @@ class ManagerInitializationTests(TestCase):
     def test_requires_configured_and_strong_setup_token(self):
         from django.test import override_settings
 
-        for bad_token in ("", "too-short-token-under-32-chars"):
+        for bad_token in ("", self.short_setup_token):
             with override_settings(MANAGER_SETUP_TOKEN=bad_token, ADMIN_MANAGER_EMAIL=""):
                 resp = self.client.post(
                     self.url,
@@ -157,7 +180,7 @@ class ManagerInitializationTests(TestCase):
                 {"email": self.manager_email, "password": 12345678, "setup_token": self.setup_token},
                 {"email": self.manager_email, "password": self.manager_password, "setup_token": 12345},
                 {"email": self.manager_email, "password": self.manager_password, "setup_token": self.setup_token, "first_name": {"bad": 1}},
-                {"email": self.manager_email, "password": "A" * 129 + "!1a", "setup_token": self.setup_token},
+                {"email": self.manager_email, "password": "a" * 129, "setup_token": self.setup_token},
             ]
             for payload in invalid_payloads:
                 cache.clear()
@@ -193,7 +216,7 @@ class ManagerInitializationTests(TestCase):
                 {
                     "email": self.manager_email,
                     "password": self.manager_password,
-                    "setup_token": "wrong-token",
+                    "setup_token": self.rotated_setup_token,
                 },
                 format="json",
             )
@@ -227,7 +250,7 @@ class ManagerInitializationTests(TestCase):
                     {
                         "email": self.manager_email,
                         "password": self.manager_password,
-                        "setup_token": "wrong-token-attempt",
+                        "setup_token": self.rotated_setup_token,
                     },
                     format="json",
                 )
@@ -283,7 +306,15 @@ class ManagerInitializationTests(TestCase):
             self.assertNotIn(self.manager_password, audit_str)
             self.assertNotIn(self.setup_token, audit_str)
 
-            # New manager authenticates cleanly via /api/auth/login/ and /api/auth/refresh/
+            # New manager authenticates cleanly via both /api/admin/login/ and /api/auth/login/
+            admin_login_resp = self.client.post(
+                self.admin_login_url,
+                {"email": self.manager_email, "password": self.manager_password},
+                format="json",
+            )
+            self.assertEqual(admin_login_resp.status_code, 200)
+            self.assertIn("access", admin_login_resp.data)
+
             login_resp = self.client.post(
                 self.auth_login_url,
                 {"email": self.manager_email, "password": self.manager_password},
@@ -298,13 +329,13 @@ class ManagerInitializationTests(TestCase):
             )
             self.assertEqual(refresh_resp.status_code, 200)
 
-            with override_settings(MANAGER_SETUP_TOKEN="another-rotated-token-value-32chars-0123456789"):
+            with override_settings(MANAGER_SETUP_TOKEN=self.rotated_setup_token):
                 repeat_resp = self.client.post(
                     self.url,
                     {
                         "email": "second.manager@haraworkshop.com",
                         "password": self.manager_password,
-                        "setup_token": "another-rotated-token-value-32chars-0123456789",
+                        "setup_token": self.rotated_setup_token,
                     },
                     format="json",
                 )
@@ -345,17 +376,25 @@ class ManagerInitializationTests(TestCase):
 
         demo_admin = User.objects.create_superuser(
             email="admin@haraworkshop.com",
-            password="Admin123!TempDemoPassword",
+            password=self.demo_password,
             first_name="Demo",
             last_name="Admin",
         )
         self.assertIsNone(
-            authenticate(username="admin@haraworkshop.com", password="Admin123!TempDemoPassword")
+            authenticate(username="admin@haraworkshop.com", password=self.demo_password)
+        )
+        self.assertEqual(
+            self.client.post(
+                self.admin_login_url,
+                {"email": "admin@haraworkshop.com", "password": self.demo_password},
+                format="json",
+            ).status_code,
+            403,
         )
         self.assertEqual(
             self.client.post(
                 self.auth_login_url,
-                {"email": "admin@haraworkshop.com", "password": "Admin123!TempDemoPassword"},
+                {"email": "admin@haraworkshop.com", "password": self.demo_password},
                 format="json",
             ).status_code,
             403,
@@ -364,6 +403,10 @@ class ManagerInitializationTests(TestCase):
         legacy_refresh = RefreshToken.for_user(demo_admin)
         demo_refresh = str(legacy_refresh)
 
+        self.assertEqual(
+            self.client.post(self.admin_refresh_url, {"refresh": demo_refresh}, format="json").status_code,
+            403,
+        )
         self.assertEqual(
             self.client.post(self.auth_refresh_url, {"refresh": demo_refresh}, format="json").status_code,
             403,
@@ -409,6 +452,10 @@ class ManagerInitializationTests(TestCase):
                 self.assertTrue(BlacklistedToken.objects.filter(token=tok).exists())
 
             self.assertIn(
+                self.client.post(self.admin_refresh_url, {"refresh": demo_refresh}, format="json").status_code,
+                (401, 403),
+            )
+            self.assertIn(
                 self.client.post(self.auth_refresh_url, {"refresh": demo_refresh}, format="json").status_code,
                 (401, 403),
             )
@@ -426,21 +473,30 @@ class ManagerInitializationTests(TestCase):
         from django.test import override_settings
         from rest_framework.test import APIRequestFactory
         from apps.accounts.permissions import IsAdmin, IsOwnerOrAdmin
+        from apps.products.admin_views import IsManagerAdmin
 
         demo_admin = User.objects.create_superuser(
             email="ADMIN@HaraWorkshop.com",
-            password="Admin123!TempDemoPassword",
+            password=self.demo_password,
         )
         customer = User.objects.create_user(
             email="normal.customer@haraworkshop.com",
-            password="Customer!Pass2026",
+            password=self.customer_password,
         )
 
-        self.assertIsNone(authenticate(username="admin@haraworkshop.com", password="Admin123!TempDemoPassword"))
+        self.assertIsNone(authenticate(username="admin@haraworkshop.com", password=self.demo_password))
+        self.assertEqual(
+            self.client.post(
+                self.admin_login_url,
+                {"email": "admin@haraworkshop.com", "password": self.demo_password},
+                format="json",
+            ).status_code,
+            403,
+        )
         self.assertEqual(
             self.client.post(
                 self.auth_login_url,
-                {"email": "admin@haraworkshop.com", "password": "Admin123!TempDemoPassword"},
+                {"email": "admin@haraworkshop.com", "password": self.demo_password},
                 format="json",
             ).status_code,
             403,
@@ -451,6 +507,7 @@ class ManagerInitializationTests(TestCase):
         self.assertFalse(IsAdmin().has_permission(req, None))
         self.assertFalse(IsOwnerOrAdmin().has_permission(req, None))
         self.assertFalse(IsOwnerOrAdmin().has_object_permission(req, None, customer))
+        self.assertFalse(IsManagerAdmin().has_permission(req, None))
 
         self.client.force_authenticate(user=demo_admin)
         self.assertEqual(self.client.get("/api/customers/").status_code, 403)
@@ -458,7 +515,7 @@ class ManagerInitializationTests(TestCase):
 
         cust_login = self.client.post(
             self.auth_login_url,
-            {"email": "normal.customer@haraworkshop.com", "password": "Customer!Pass2026"},
+            {"email": "normal.customer@haraworkshop.com", "password": self.customer_password},
             format="json",
         )
         self.assertEqual(cust_login.status_code, 200)
@@ -481,6 +538,24 @@ class ManagerInitializationTests(TestCase):
             )
             self.assertEqual(init_resp.status_code, 201)
 
+            mgr_admin_login = self.client.post(
+                self.admin_login_url,
+                {"email": self.manager_email, "password": self.manager_password},
+                format="json",
+            )
+            self.assertEqual(mgr_admin_login.status_code, 200)
+            mgr_admin_refresh = self.client.post(
+                self.admin_refresh_url,
+                {"refresh": mgr_admin_login.data["refresh"]},
+                format="json",
+            )
+            self.assertEqual(mgr_admin_refresh.status_code, 200)
+
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {mgr_admin_refresh.data['access']}")
+            self.assertEqual(self.client.get(self.admin_me_url).status_code, 200)
+            self.assertEqual(self.client.get(self.admin_overview_url).status_code, 200)
+            self.client.credentials()
+
             mgr_login = self.client.post(
                 self.auth_login_url,
                 {"email": self.manager_email, "password": self.manager_password},
@@ -498,6 +573,7 @@ class ManagerInitializationTests(TestCase):
             req.user = manager_user
             self.assertTrue(IsAdmin().has_permission(req, None))
             self.assertTrue(IsOwnerOrAdmin().has_permission(req, None))
+            self.assertTrue(IsManagerAdmin().has_permission(req, None))
             self.client.force_authenticate(user=manager_user)
             self.assertEqual(self.client.get("/api/customers/").status_code, 200)
             self.client.force_authenticate(user=None)
@@ -547,7 +623,7 @@ class ManagerInitializationTests(TestCase):
 
         existing_manager = User.objects.create_superuser(
             email="existing.mgr@haraworkshop.com",
-            password="Existing!Password123",
+            password=self.existing_manager_password,
         )
         with override_settings(MANAGER_SETUP_TOKEN=self.setup_token, ADMIN_MANAGER_EMAIL=""):
             resp_conflict = self.client.post(
@@ -561,12 +637,12 @@ class ManagerInitializationTests(TestCase):
             )
             self.assertEqual(resp_conflict.status_code, 409)
             existing_manager.refresh_from_db()
-            self.assertTrue(existing_manager.check_password("Existing!Password123"))
+            self.assertTrue(existing_manager.check_password(self.existing_manager_password))
 
         existing_manager.delete()
         customer = User.objects.create_user(
             email="customer@haraworkshop.com",
-            password="Customer!Password123",
+            password=self.customer_password,
         )
         with override_settings(MANAGER_SETUP_TOKEN=self.setup_token, ADMIN_MANAGER_EMAIL=""):
             resp_existing_email = self.client.post(
@@ -580,7 +656,7 @@ class ManagerInitializationTests(TestCase):
             )
             self.assertEqual(resp_existing_email.status_code, 409)
             customer.refresh_from_db()
-            self.assertTrue(customer.check_password("Customer!Password123"))
+            self.assertTrue(customer.check_password(self.customer_password))
             self.assertFalse(customer.is_staff)
             self.assertFalse(customer.is_superuser)
 
@@ -603,7 +679,7 @@ class ManagerInitializationTests(TestCase):
 
         demo_admin = User.objects.create_superuser(
             email="admin@haraworkshop.com",
-            password="Admin123!TempDemoPassword",
+            password=self.demo_password,
         )
 
         with override_settings(MANAGER_SETUP_TOKEN=self.setup_token, ADMIN_MANAGER_EMAIL=""):
@@ -639,11 +715,6 @@ class ManagerInitializationTests(TestCase):
             self.assertEqual(http_resp.status_code, 403)
 
 
-import unittest
-from django.db import connection
-from django.test import TransactionTestCase
-
-
 class ManagerInitializationConcurrencyTests(TransactionTestCase):
     def setUp(self):
         from django.core.cache import cache
@@ -652,8 +723,8 @@ class ManagerInitializationConcurrencyTests(TransactionTestCase):
         cache.clear()
         ManagerInitializationState.objects.get_or_create(pk=1, defaults={"is_initialized": False})
         self.url = "/api/admin/initialize/"
-        self.setup_token = "strong-test-setup-token-64chars-0123456789abcdef0123456789"
-        self.manager_password = "Str0ng!Workshop#Pass2026"
+        self.setup_token = _make_test_setup_token()
+        self.manager_password = _make_test_password("Mgr")
 
     def tearDown(self):
         from django.core.cache import cache

@@ -305,7 +305,15 @@ WORKSHOP_EMAIL = os.environ.get('WORKSHOP_EMAIL', 'info@haraworkshop.com')
 WORKSHOP_LOCATION = os.environ.get('WORKSHOP_LOCATION', 'Addis Ababa, Bole Arabsa, Water Tanker')
 DEFAULT_CURRENCY = 'ETB'
 
-# Optional single authorized manager email restriction
+# Cloudinary Media Storage Configuration (secrets via environment variables only)
+CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL', '').strip()
+CLOUDINARY_CLOUD_NAME = os.environ.get('CLOUDINARY_CLOUD_NAME', '').strip()
+CLOUDINARY_API_KEY = os.environ.get('CLOUDINARY_API_KEY', '').strip()
+CLOUDINARY_API_SECRET = os.environ.get('CLOUDINARY_API_SECRET', '').strip()
+CLOUDINARY_UPLOAD_FOLDER = os.environ.get('CLOUDINARY_UPLOAD_FOLDER', 'hara-workshop/products').strip() or 'hara-workshop/products'
+MAX_PRODUCT_IMAGE_SIZE_MB = int(os.environ.get('MAX_PRODUCT_IMAGE_SIZE_MB', 10))
+
+# Optional single authorized manager email restriction (if set, only this admin email can log into /api/admin/login/)
 ADMIN_MANAGER_EMAIL = os.environ.get('ADMIN_MANAGER_EMAIL', '').strip().lower()
 
 # Temporary one-time token for initial manager setup on hosts without shell access (remove after initialization)

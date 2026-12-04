@@ -36,13 +36,22 @@ export function extractResults<T = any>(data: any): T[] {
   return [];
 }
 
-// Clean up any legacy tokens from previous authentication
-try {
-  localStorage.removeItem('access_token');
-  localStorage.removeItem('refresh_token');
-} catch {}
-
+// Attach Authorization Bearer token strictly to protected admin/auth endpoints
+// so public catalog/quote endpoints remain unaffected by stale tokens.
 api.interceptors.request.use((config) => {
+  const url = String(config.url || '');
+  const isProtectedRoute = url.startsWith('/admin/') || url.startsWith('/auth/');
+  const isLoginOrRefresh = url.startsWith('/admin/login') || url.startsWith('/admin/refresh') || url.startsWith('/auth/login');
+
+  if (isProtectedRoute && !isLoginOrRefresh) {
+    try {
+      const token = localStorage.getItem('access_token');
+      if (token && config.headers) {
+        config.headers['Authorization'] = `Bearer ${token}`;
+      }
+    } catch {}
+  }
+
   // If sending FormData, delete Content-Type so browser/Axios automatically sets
   // multipart/form-data with the correct boundary parameter.
   if (config.data instanceof FormData) {
@@ -53,6 +62,18 @@ api.interceptors.request.use((config) => {
   }
   return config;
 });
+
+let isRefreshing = false;
+let refreshSubscribers: Array<(token: string | null) => void> = [];
+
+const subscribeTokenRefresh = (cb: (token: string | null) => void) => {
+  refreshSubscribers.push(cb);
+};
+
+const onRefreshed = (newToken: string | null) => {
+  refreshSubscribers.forEach((cb) => cb(newToken));
+  refreshSubscribers = [];
+};
 
 api.interceptors.response.use(
   (response) => {
@@ -70,7 +91,73 @@ api.interceptors.response.use(
     }
     return response;
   },
-  (error) => Promise.reject(error)
+  async (error) => {
+    const originalRequest = error?.config;
+    const url = String(originalRequest?.url || '');
+    const statusCode = error?.response?.status;
+
+    if (
+      statusCode === 401 &&
+      originalRequest &&
+      !originalRequest._retry &&
+      url.startsWith('/admin/') &&
+      !url.startsWith('/admin/login') &&
+      !url.startsWith('/admin/refresh')
+    ) {
+      const refreshToken = (() => {
+        try {
+          return localStorage.getItem('refresh_token');
+        } catch {
+          return null;
+        }
+      })();
+
+      if (!refreshToken) {
+        return Promise.reject(error);
+      }
+
+      if (isRefreshing) {
+        return new Promise((resolve, reject) => {
+          subscribeTokenRefresh((newToken) => {
+            if (!newToken) return reject(error);
+            originalRequest.headers['Authorization'] = `Bearer ${newToken}`;
+            resolve(api(originalRequest));
+          });
+        });
+      }
+
+      originalRequest._retry = true;
+      isRefreshing = true;
+
+      try {
+        const res = await axios.post(`${resolveBaseUrl()}/admin/refresh/`, { refresh: refreshToken });
+        const newAccess = res.data?.access;
+        const newRefresh = res.data?.refresh;
+        if (newAccess) {
+          localStorage.setItem('access_token', newAccess);
+          if (newRefresh) {
+            localStorage.setItem('refresh_token', newRefresh);
+          }
+          isRefreshing = false;
+          onRefreshed(newAccess);
+          originalRequest.headers['Authorization'] = `Bearer ${newAccess}`;
+          return api(originalRequest);
+        }
+      } catch (refreshErr) {
+        isRefreshing = false;
+        onRefreshed(null);
+        try {
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('refresh_token');
+        } catch {}
+        return Promise.reject(refreshErr);
+      }
+      isRefreshing = false;
+      onRefreshed(null);
+    }
+
+    return Promise.reject(error);
+  }
 );
 
 // Specific Domain API Modules
@@ -233,6 +320,34 @@ export const notificationsApi = {
 
 export const reportsApi = {
   getDashboardStats: () => api.get('/reports/dashboard_stats/'),
+};
+
+// Manager Admin Dashboard API
+export const adminApi = {
+  login: (credentials: { email: string; password: string }) =>
+    api.post('/admin/login/', credentials),
+  logout: (refresh?: string | null) =>
+    api.post('/admin/logout/', refresh ? { refresh } : {}),
+  getMe: () => api.get('/admin/me/'),
+  getOverview: () => api.get('/admin/overview/'),
+
+  getProducts: (params?: any) => api.get('/admin/products/', { params }),
+  getProduct: (id: string) => api.get(`/admin/products/${id}/`),
+  createProduct: (data: any) => api.post('/admin/products/', data),
+  updateProduct: (id: string, data: any) => api.patch(`/admin/products/${id}/`, data),
+  deleteProduct: (id: string) => api.delete(`/admin/products/${id}/`),
+
+  uploadProductImages: (productId: string, formData: FormData) =>
+    api.post(`/admin/products/${productId}/images/`, formData),
+  reorderProductImages: (productId: string, imageIds: string[]) =>
+    api.post(`/admin/products/${productId}/images/reorder/`, { image_ids: imageIds }),
+  updateImage: (imageId: string, data: FormData | { is_primary?: boolean; order?: number; caption?: string }) =>
+    api.patch(`/admin/images/${imageId}/`, data),
+  deleteImage: (imageId: string) =>
+    api.delete(`/admin/images/${imageId}/`),
+
+  getCategories: () => api.get('/admin/categories/'),
+  createCategory: (data: any) => api.post('/admin/categories/', data),
 };
 
 export default api;

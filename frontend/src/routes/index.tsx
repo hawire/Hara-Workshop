@@ -1,10 +1,8 @@
 import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 
-// Public Layout
+// Public Layout & Pages
 import { PublicLayout } from '../layouts/PublicLayout';
-
-// Public Pages
 import { HomePage } from '../pages/public/HomePage';
 import { AboutPage } from '../pages/public/AboutPage';
 import { ServicesPage } from '../pages/public/ServicesPage';
@@ -13,6 +11,13 @@ import { ProductsPage } from '../pages/public/ProductsPage';
 import { ProductDetailPage } from '../pages/public/ProductDetailPage';
 import { RequestQuotePage } from '../pages/public/RequestQuotePage';
 import { ContactPage } from '../pages/public/ContactPage';
+
+// Manager Admin Layout & Pages
+import { AdminLayout } from '../layouts/AdminLayout';
+import { AdminLoginPage } from '../pages/admin/AdminLoginPage';
+import { AdminDashboardPage } from '../pages/admin/AdminDashboardPage';
+import { AdminProductsPage } from '../pages/admin/AdminProductsPage';
+import { AdminProductFormPage } from '../pages/admin/AdminProductFormPage';
 
 export const AppRoutes: React.FC = () => {
   return (
@@ -33,14 +38,24 @@ export const AppRoutes: React.FC = () => {
         <Route path="/contact" element={<ContactPage />} />
       </Route>
 
-      {/* 2. Legacy Auth & Portal URLs safely redirect to public home */}
+      {/* 2. Manager Admin Dashboard Routes */}
+      <Route path="/admin/login" element={<AdminLoginPage />} />
+      <Route path="/admin" element={<AdminLayout />}>
+        <Route index element={<Navigate to="/admin/dashboard" replace />} />
+        <Route path="dashboard" element={<AdminDashboardPage />} />
+        <Route path="products" element={<AdminProductsPage />} />
+        <Route path="products/new" element={<AdminProductFormPage />} />
+        <Route path="products/:id/edit" element={<AdminProductFormPage />} />
+        <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
+      </Route>
+
+      {/* 3. Legacy Public Auth / Customer Portal URLs */}
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route path="/register" element={<Navigate to="/" replace />} />
       <Route path="/customer/*" element={<Navigate to="/" replace />} />
       <Route path="/portal/*" element={<Navigate to="/" replace />} />
-      <Route path="/admin/*" element={<Navigate to="/" replace />} />
 
-      {/* 3. Global Fallback */}
+      {/* 4. Global Fallback */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

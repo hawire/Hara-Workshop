@@ -1535,13 +1535,16 @@ class Command(BaseCommand):
             if os.path.exists(src_cover) and not os.path.exists(dst_cover):
                 shutil.copy2(src_cover, dst_cover)
 
-        # 2. Seed / Update the 12 Approved Categories
+        # 2. Seed the 18 Approved Categories idempotently (never overwrite manager edits)
         category_objects = {}
-        approved_slugs = [cat["slug"] for cat in APPROVED_CATEGORIES]
+        legacy_category_slugs = [
+            "doors", "windows", "furniture", "gates", "railings", "cabinets",
+            "custom-solutions", "workshop-catalog",
+        ]
 
         for cat_info in APPROVED_CATEGORIES:
             slug = cat_info["slug"]
-            cat_obj, created = Category.objects.update_or_create(
+            cat_obj, created = Category.objects.get_or_create(
                 slug=slug,
                 defaults={
                     "name": cat_info["name"],
@@ -1553,32 +1556,36 @@ class Command(BaseCommand):
                 }
             )
             category_objects[cat_info["name"]] = cat_obj
-            status_text = "Created" if created else "Updated"
+            status_text = "Created" if created else "Preserved"
             self.stdout.write(f"{status_text} category: {cat_info['name']} (slug: {slug})")
 
-        # Deactivate any legacy unapproved categories
-        unapproved_categories = Category.objects.exclude(slug__in=approved_slugs)
-        unapproved_count = unapproved_categories.count()
-        if unapproved_count > 0:
-            self.stdout.write(f"Deactivating {unapproved_count} unapproved categories...")
-            unapproved_categories.update(is_active=False)
+        # Deactivate only explicit legacy demo categories (preserve manager-created categories)
+        legacy_cats = Category.objects.filter(slug__in=legacy_category_slugs, is_active=True)
+        if legacy_cats.exists():
+            legacy_cats.update(is_active=False)
 
         # 3. Associate Service Records if available
         wood_service = Service.objects.filter(slug__in=["wood-works", "woodworks"]).first()
         metal_service = Service.objects.filter(slug__in=["metal-works", "metalworks"]).first()
         hybrid_service = Service.objects.filter(slug__in=["hybrid-metal-wood", "hybrid-metal-and-wood", "hybrid"]).first()
 
-        # 4. Deactivate legacy products outside the 60 official SKUs
-        official_skus = [item["sku"] for item in CATALOG_DATA]
-        legacy_products = Product.objects.exclude(sku__in=official_skus)
+        # 4. Deactivate only explicit legacy demo SKUs (preserve manager-created products)
+        legacy_demo_skus = [
+            "HW-DR-001", "HW-TB-001", "HW-WN-001", "HW-GT-001", "HW-CB-001", "HW-RL-001",
+            "WOD-TAB-001", "WOD-BSH-002", "WOD-DOR-003", "WOD-BNC-004", "WOD-CAB-005", "WOD-BED-006",
+            "WOD-WAR-007", "WOD-COF-008", "WOD-PNL-009", "WOD-DSK-010", "WOD-SHL-011", "WOD-MED-012",
+            "MET-STR-001", "MET-GAT-002", "MET-SHL-003", "MET-RAI-004", "MET-CAB-005", "MET-PER-006",
+            "MET-DOR-007",
+        ]
+        legacy_products = Product.objects.filter(sku__in=legacy_demo_skus, is_active=True)
         legacy_count = legacy_products.count()
         if legacy_count > 0:
-            self.stdout.write(f"Deactivating {legacy_count} legacy products...")
+            self.stdout.write(f"Deactivating {legacy_count} legacy demo products...")
             legacy_products.update(is_active=False)
 
-        # 5. Create or update each of the 60 official products
+        # 5. Create each of the 90 official products only if missing (preserve manager edits & Cloudinary images)
         created_count = 0
-        updated_count = 0
+        preserved_count = 0
 
         for item in CATALOG_DATA:
             sku = item["sku"]
@@ -1602,7 +1609,7 @@ class Command(BaseCommand):
 
             dims = item["dimensions"]
 
-            product, created = Product.objects.update_or_create(
+            product, created = Product.objects.get_or_create(
                 sku=sku,
                 defaults={
                     "name": item["name"],
@@ -1636,19 +1643,24 @@ class Command(BaseCommand):
             if created:
                 created_count += 1
             else:
-                updated_count += 1
+                preserved_count += 1
 
-            # Sync primary image
-            product.images.all().delete()
-            ProductImage.objects.create(
-                product=product,
-                image=f"products/{item['image_file']}",
-                is_primary=True,
-                caption=f"{item['name']} ({sku})"
+            # Seed default image only for newly created or untouched image-less seeded products
+            is_untouched = (
+                product.updated_at and product.created_at
+                and abs((product.updated_at - product.created_at).total_seconds()) < 5
             )
+            if (created or is_untouched) and not product.images.exists():
+                ProductImage.objects.create(
+                    product=product,
+                    image=f"products/{item['image_file']}",
+                    is_primary=True,
+                    order=0,
+                    caption=f"{item['name']} ({sku})"
+                )
 
         active_count = Product.objects.filter(is_active=True).count()
         self.stdout.write(self.style.SUCCESS(
-            f"Successfully seeded {len(CATALOG_DATA)} products across {len(APPROVED_CATEGORIES)} categories! "
-            f"({created_count} created, {updated_count} updated). Total active products in database: {active_count}."
+            f"Successfully checked {len(CATALOG_DATA)} official products across {len(APPROVED_CATEGORIES)} categories! "
+            f"({created_count} created, {preserved_count} preserved). Total active products in database: {active_count}."
         ))
