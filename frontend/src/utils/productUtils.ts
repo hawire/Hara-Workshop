@@ -116,45 +116,72 @@ export const getOfficialProductImage = (sku?: string | null): string | null => {
 };
 
 /**
+ * Resolves a single product image URL string, preserving Cloudinary/HTTP URLs
+ * and mapping legacy seeded /media/products/ paths to official static assets.
+ */
+export const resolveProductImageSrc = (rawUrl?: string | null, skuFallback?: string | null): string => {
+  if (rawUrl && typeof rawUrl === 'string') {
+    const img = rawUrl.trim();
+    if (img) {
+      // 1. Direct external HTTPS/HTTP (e.g. Cloudinary) or blob/data previews
+      if (
+        img.startsWith('https://') ||
+        img.startsWith('http://') ||
+        img.startsWith('blob:') ||
+        img.startsWith('data:')
+      ) {
+        return img;
+      }
+
+      // 2. Intercept legacy seeded /media/products/ paths and map to official static asset if applicable
+      if (img.includes('/media/products/')) {
+        const filename = img.split('/').pop() || '';
+        const skuCandidate = filename.split('.')[0].toUpperCase();
+        const officialAsset = getOfficialProductImage(skuCandidate);
+        if (officialAsset) return officialAsset;
+      }
+
+      // 3. Valid static public assets or other non-broken paths
+      if (!img.includes('service-hero-workshop.jpg')) {
+        return img.startsWith('/') ? img : `/${img}`;
+      }
+    }
+  }
+
+  // 4. Fallback to official catalog asset by SKU if available
+  if (skuFallback) {
+    const officialAsset = getOfficialProductImage(skuFallback);
+    if (officialAsset) return officialAsset;
+  }
+
+  return '/hara-official-logo.png';
+};
+
+/**
  * Returns the reliable image URL for a given product with fallback support.
+ * Prioritizes manager-uploaded live DB / Cloudinary images before static SKU fallbacks.
  * Guaranteed never to return a generic workshop hero photo as a product fallback.
  */
 export const getProductImageUrl = (prod: Partial<Product> | null | undefined): string => {
   if (!prod) return '/hara-official-logo.png';
 
-  // 1. Check if product has an official SKU matching a verified catalog image
+  // 1. Check live primary_image (Cloudinary or updated DB image takes priority)
+  if (prod.primary_image) {
+    return resolveProductImageSrc(prod.primary_image, prod.sku);
+  }
+
+  // 2. Check images list (respecting primary flag first, then ordered first image)
+  if (prod.images && prod.images.length > 0) {
+    const primaryItem = prod.images.find((i) => i?.is_primary && i?.image) || prod.images[0];
+    if (primaryItem?.image) {
+      return resolveProductImageSrc(primaryItem.image, prod.sku);
+    }
+  }
+
+  // 3. Check if product has an official SKU matching a verified catalog image
   if (prod.sku) {
     const officialAsset = getOfficialProductImage(prod.sku);
     if (officialAsset) return officialAsset;
-  }
-
-  // 2. Check primary_image
-  if (prod.primary_image) {
-    const img = prod.primary_image.trim();
-    // Intercept legacy or backend /media/products/ paths and map to official static asset
-    if (img.includes('/media/products/')) {
-      const filename = img.split('/').pop() || '';
-      const skuCandidate = filename.split('.')[0].toUpperCase();
-      const officialAsset = getOfficialProductImage(skuCandidate);
-      if (officialAsset) return officialAsset;
-    }
-    if (!img.includes('service-hero-workshop.jpg')) {
-      return img.startsWith('/') ? img : `/${img}`;
-    }
-  }
-
-  // 3. Check images list
-  if (prod.images && prod.images.length > 0 && prod.images[0]?.image) {
-    const img = prod.images[0].image.trim();
-    if (img.includes('/media/products/')) {
-      const filename = img.split('/').pop() || '';
-      const skuCandidate = filename.split('.')[0].toUpperCase();
-      const officialAsset = getOfficialProductImage(skuCandidate);
-      if (officialAsset) return officialAsset;
-    }
-    if (!img.includes('service-hero-workshop.jpg')) {
-      return img.startsWith('/') ? img : `/${img}`;
-    }
   }
 
   // 4. Default to official neutral workshop branding logo (never generic workshop photo)

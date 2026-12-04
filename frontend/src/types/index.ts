@@ -78,10 +78,44 @@ export interface Product {
   is_active: boolean;
   stock_status: 'IN_STOCK' | 'MADE_TO_ORDER' | 'OUT_OF_STOCK';
   is_customizable: boolean;
-  images?: Array<{ id: string; image: string; is_primary?: boolean; caption?: string }>;
+  is_available?: boolean;
+  images?: Array<{
+    id: string;
+    image: string;
+    image_url?: string;
+    cloudinary_public_id?: string;
+    is_primary?: boolean;
+    order?: number;
+    caption?: string;
+    created_at?: string;
+    updated_at?: string;
+  }>;
   primary_image?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface AdminOverviewStats {
+  total_products: number;
+  available_products: number;
+  unavailable_products: number;
+  products_by_service: Array<{
+    service_category: string;
+    label: string;
+    total: number;
+    available: number;
+    unavailable: number;
+  }>;
+  products_by_category: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    total: number;
+    available: number;
+    unavailable: number;
+  }>;
+  recently_updated_products: Product[];
+  cloudinary_configured: boolean;
 }
 
 export interface ServiceImageItem {

@@ -11,7 +11,7 @@ import { Service, Product } from '../../types';
 import { LoadingSpinner } from '../../components/common/LoadingSpinner';
 import { useLanguageStore } from '../../store/languageStore';
 import { CATALOG_PRODUCTS } from '../../data/catalogProducts';
-import { getProductImageUrl, getServiceImageUrl } from '../../utils/productUtils';
+import { getProductImageUrl, getServiceImageUrl, resolveProductImageSrc } from '../../utils/productUtils';
 import { useProductOrderStore } from '../../store/productOrderStore';
 
 export interface CategoryCardDef {
@@ -345,7 +345,7 @@ export const ServiceDetailPage: React.FC = () => {
 
     // 2. Fetch Products for this category
     const catCode = baseMeta.category;
-    productsApi.getAll({ service_category: catCode, page_size: 100 })
+    productsApi.getAll({ service_category: catCode, page_size: 200 })
       .then((res) => {
         const list: Product[] = extractResults<Product>(res.data);
         if (list.length > 0) {
@@ -399,7 +399,7 @@ export const ServiceDetailPage: React.FC = () => {
         ...base,
         primary_image: exactImage,
         images: base.images && base.images.length > 0
-          ? base.images.map(img => ({ ...img, image: exactImage }))
+          ? base.images.map(img => ({ ...img, image: resolveProductImageSrc(img.image, base.sku) }))
           : [{ id: `img-${base.sku || base.id}`, image: exactImage, is_primary: true, caption: `${base.name} (${base.sku})` }]
       } as Product;
     });

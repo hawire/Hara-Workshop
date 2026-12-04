@@ -12,7 +12,7 @@ import { LoadingSpinner } from '../../components/common/LoadingSpinner';
 import { useLanguageStore } from '../../store/languageStore';
 import { useProductOrderStore } from '../../store/productOrderStore';
 import { CATALOG_PRODUCTS } from '../../data/catalogProducts';
-import { getProductImageUrl } from '../../utils/productUtils';
+import { getProductImageUrl, resolveProductImageSrc } from '../../utils/productUtils';
 
 export const ProductDetailPage: React.FC = () => {
   const { serviceSlug, productSlug, id } = useParams<{ 
@@ -66,7 +66,7 @@ export const ProductDetailPage: React.FC = () => {
         } else {
           prod.images = prod.images.map(img => ({
             ...img,
-            image: getProductImageUrl({ sku: prod.sku, primary_image: img.image })
+            image: resolveProductImageSrc(img.image, prod.sku)
           }));
         }
         setProduct(prod);
@@ -82,7 +82,7 @@ export const ProductDetailPage: React.FC = () => {
           const hybridOther = CATALOG_PRODUCTS.filter(p => p.service_category === 'HYBRID_METAL_WOOD' && p.sku !== prod.sku);
           setRelatedProducts(hybridOther.slice(0, 4));
         } else {
-          productsApi.getAll({ service_category: serviceCategoryParam, page_size: 8 })
+          productsApi.getAll({ service_category: serviceCategoryParam, page_size: 20 })
             .then((relRes) => {
               const relList: Product[] = extractResults<Product>(relRes.data);
               setRelatedProducts(relList.filter(p => p.id !== prod.id).slice(0, 4));
@@ -91,6 +91,11 @@ export const ProductDetailPage: React.FC = () => {
         }
       })
       .catch((err) => {
+        if (err?.response?.status === 404) {
+          setProduct(null);
+          setSelectedImage(null);
+          return;
+        }
         console.warn('Failed to load live product details, checking catalog fallback:', err);
         if (initialFallback) {
           setProduct(initialFallback);
