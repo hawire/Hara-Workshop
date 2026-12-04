@@ -15,7 +15,7 @@ export const ProductsPage: React.FC = () => {
 
   const fetchProducts = async () => {
     try {
-      const res = await productsApi.getAll({ page_size: 100 });
+      const res = await productsApi.getAll({ page_size: 200 });
       const items = extractResults<Product>(res.data);
       if (items.length > 0) {
         setProducts(items);

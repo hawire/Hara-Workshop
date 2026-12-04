@@ -1,21 +1,30 @@
 from rest_framework import viewsets, permissions, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework_simplejwt.authentication import JWTAuthentication
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import Category, Product, ProductImage
 from .serializers import CategorySerializer, ProductSerializer, ProductImageSerializer
-from apps.accounts.permissions import IsStaffUser
+from apps.accounts.permissions import IsStaffUser, IsAdmin
 import logging
 logger = logging.getLogger(__name__)
 
 class CategoryViewSet(viewsets.ModelViewSet):
-    authentication_classes = []
-    permission_classes = [permissions.AllowAny]
     queryset = Category.objects.filter(is_active=True)
     serializer_class = CategorySerializer
     pagination_class = None
     filter_backends = [filters.SearchFilter]
     search_fields = ['name', 'description']
+
+    def get_authenticators(self):
+        if self.request and self.request.method in permissions.SAFE_METHODS:
+            return []
+        return [JWTAuthentication()]
+
+    def get_permissions(self):
+        if self.request and self.request.method in permissions.SAFE_METHODS:
+            return [permissions.AllowAny()]
+        return [permissions.IsAuthenticated(), IsAdmin()]
 
     def get_queryset(self):
         qs = Category.objects.all()
@@ -45,11 +54,9 @@ from rest_framework.pagination import PageNumberPagination
 class CatalogPagination(PageNumberPagination):
     page_size = 100
     page_size_query_param = 'page_size'
-    max_page_size = 200
+    max_page_size = 500
 
 class ProductViewSet(viewsets.ModelViewSet):
-    authentication_classes = []
-    permission_classes = [permissions.AllowAny]
     queryset = Product.objects.select_related('category', 'service').prefetch_related('images').all()
     serializer_class = ProductSerializer
     pagination_class = CatalogPagination
@@ -64,6 +71,16 @@ class ProductViewSet(viewsets.ModelViewSet):
         'product_type', 'subcategory', 'subcategory_am', 'applications'
     ]
     ordering_fields = ['starting_price', 'created_at', 'name']
+
+    def get_authenticators(self):
+        if self.request and self.request.method in permissions.SAFE_METHODS:
+            return []
+        return [JWTAuthentication()]
+
+    def get_permissions(self):
+        if self.request and self.request.method in permissions.SAFE_METHODS:
+            return [permissions.AllowAny()]
+        return [permissions.IsAuthenticated(), IsAdmin()]
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -274,6 +291,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         return Response(result)
 
 class ProductImageViewSet(viewsets.ModelViewSet):
+    authentication_classes = [JWTAuthentication]
     queryset = ProductImage.objects.all()
     serializer_class = ProductImageSerializer
-    permission_classes = [IsStaffUser]
+    permission_classes = [permissions.IsAuthenticated, IsStaffUser]

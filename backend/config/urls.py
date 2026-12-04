@@ -22,6 +22,7 @@ urlpatterns = [
 
     path('admin/', admin.site.urls),
 
+    path('api/admin/', include('apps.products.admin_urls')),
     path('api/auth/', include('apps.accounts.urls')),
     path('api/core/', include('apps.core.urls')),
     path('api/contact/', ContactInquiryView.as_view(), name='contact-inquiry-direct'),

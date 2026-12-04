@@ -67,11 +67,12 @@ class Command(BaseCommand):
                     'is_superuser': is_super,
                 }
             )
-            user.role = role
-            user.is_staff = is_staff
-            user.is_superuser = is_super
-            user.set_password(pwd)
-            user.save()
+            if created:
+                user.role = role
+                user.is_staff = is_staff
+                user.is_superuser = is_super
+                user.set_password(pwd)
+                user.save()
 
             if role == UserRole.CUSTOMER:
                 CustomerProfile.objects.get_or_create(

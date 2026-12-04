@@ -241,7 +241,7 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
     if (Array.isArray(propProducts) && propProducts.length > 0) {
       setProducts(propProducts);
     } else {
-      productsApi.getAll({ page_size: 100 })
+      productsApi.getAll({ page_size: 200 })
         .then(res => {
           const list = extractResults<Product>(res.data);
           if (list.length > 0) {
@@ -284,10 +284,21 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
     return '/hara-official-logo.png';
   };
 
-  // Filter products by SKU prefix
-  const getProductsByPrefix = (prefix: string): Product[] => {
+  // Filter products by SKU prefix or matching category/subcategory
+  const getProductsByPrefix = (prefix: string, catName?: string, serviceCategory?: string): Product[] => {
+    const targetName = (catName || '').toLowerCase();
     return safeProducts
-      .filter((p) => p && p.sku && p.sku.startsWith(`${prefix}-`))
+      .filter((p) => {
+        if (!p) return false;
+        if (p.sku && p.sku.toUpperCase().startsWith(`${prefix}-`)) return true;
+        if (targetName && (!serviceCategory || p.service_category === serviceCategory)) {
+          const sub = (p.subcategory || '').toLowerCase();
+          const cat = (p.category_name || '').toLowerCase();
+          const ptype = (p.product_type || '').toLowerCase();
+          return sub === targetName || cat === targetName || ptype === targetName;
+        }
+        return false;
+      })
       .sort((a, b) => (a.sku || '').localeCompare(b.sku || ''));
   };
 
@@ -411,12 +422,13 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
   const renderCategoryCard = (
     cat: CategoryConfig, 
     activeCatId: string | null, 
-    onToggle: (id: string) => void
+    onToggle: (id: string) => void,
+    serviceCategory?: string
   ) => {
     const isExpanded = activeCatId === cat.id;
     const catTitle = language === 'am' ? cat.nameAm : cat.name;
-    const catProducts = getProductsByPrefix(cat.prefix);
-    const count = catProducts.length || 5;
+    const catProducts = getProductsByPrefix(cat.prefix, cat.name, serviceCategory);
+    const count = catProducts.length;
 
     return (
       <div
@@ -476,9 +488,10 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
   // Category Products Accordion Panel
   const renderAccordionPanel = (
     cat: CategoryConfig, 
-    onClose: () => void
+    onClose: () => void,
+    serviceCategory?: string
   ) => {
-    const catProducts = getProductsByPrefix(cat.prefix);
+    const catProducts = getProductsByPrefix(cat.prefix, cat.name, serviceCategory);
     const catTitle = language === 'am' ? cat.nameAm : cat.name;
     const catDesc = language === 'am' ? cat.descriptionAm : cat.description;
 
@@ -549,7 +562,8 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
             {WOOD_CATEGORIES.map((cat) =>
               renderCategoryCard(cat, activeWoodCat, (id) =>
-                setActiveWoodCat(activeWoodCat === id ? null : id)
+                setActiveWoodCat(activeWoodCat === id ? null : id),
+                'WOOD_WORKS'
               )
             )}
           </div>
@@ -557,7 +571,7 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
           {/* Accordion Expandable Products Container */}
           {activeWoodCat && (() => {
             const selectedCat = WOOD_CATEGORIES.find(c => c.id === activeWoodCat);
-            return selectedCat ? renderAccordionPanel(selectedCat, () => setActiveWoodCat(null)) : null;
+            return selectedCat ? renderAccordionPanel(selectedCat, () => setActiveWoodCat(null), 'WOOD_WORKS') : null;
           })()}
 
           {/* Curated Row: Featured Wood Works Products */}
@@ -612,7 +626,8 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 max-w-4xl">
             {METAL_CATEGORIES.map((cat) =>
               renderCategoryCard(cat, activeMetalCat, (id) =>
-                setActiveMetalCat(activeMetalCat === id ? null : id)
+                setActiveMetalCat(activeMetalCat === id ? null : id),
+                'METAL_WORKS'
               )
             )}
           </div>
@@ -620,7 +635,7 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
           {/* Accordion Expandable Products Container */}
           {activeMetalCat && (() => {
             const selectedCat = METAL_CATEGORIES.find(c => c.id === activeMetalCat);
-            return selectedCat ? renderAccordionPanel(selectedCat, () => setActiveMetalCat(null)) : null;
+            return selectedCat ? renderAccordionPanel(selectedCat, () => setActiveMetalCat(null), 'METAL_WORKS') : null;
           })()}
 
           {/* Curated Row: Featured Metal Works Products */}
@@ -675,7 +690,8 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4 sm:gap-5">
             {HYBRID_CATEGORIES.map((cat) =>
               renderCategoryCard(cat, activeHybridCat, (id) =>
-                setActiveHybridCat(activeHybridCat === id ? null : id)
+                setActiveHybridCat(activeHybridCat === id ? null : id),
+                'HYBRID_METAL_WOOD'
               )
             )}
           </div>
@@ -683,7 +699,7 @@ export const WorkshopCatalog: React.FC<WorkshopCatalogProps> = ({ products: prop
           {/* Accordion Expandable Products Container */}
           {activeHybridCat && (() => {
             const selectedCat = HYBRID_CATEGORIES.find(c => c.id === activeHybridCat);
-            return selectedCat ? renderAccordionPanel(selectedCat, () => setActiveHybridCat(null)) : null;
+            return selectedCat ? renderAccordionPanel(selectedCat, () => setActiveHybridCat(null), 'HYBRID_METAL_WOOD') : null;
           })()}
 
           {/* Curated Row: Featured Hybrid Works Products */}
